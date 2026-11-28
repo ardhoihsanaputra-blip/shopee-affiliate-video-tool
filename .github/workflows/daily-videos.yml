@@ -1,0 +1,80 @@
+# Daily Shopee Affiliate videos
+#
+# Runs every day at 01:00 UTC (08:00 WIB):
+#   1. renders 20 x 10-second vertical promo videos from products.json (ffmpeg)
+#   2. builds output/index.html (download page)
+#   3. commits output/ back to the repo
+#
+# ROLLING STORAGE (important):
+#   Only the latest day's batch is kept in the repo. Older batches under
+#   output/videos/ are deleted on every run. Reason: 20 videos/day x ~1 MB
+#   would otherwise grow the repo by ~600 MB/month and quickly hit GitHub's
+#   practical repo-size limits. The daily job re-renders from products.json,
+#   so nothing is lost except old MP4 files. If a longer history is ever
+#   wanted, switch the storage to GitHub Releases or an external object store
+#   instead of committing MP4s to git.
+#
+# Requirements / notes:
+#   - ubuntu-latest runners already ship ffmpeg; the workflow still installs
+#     it if `which ffmpeg` fails, so a runner-image change won't break the job.
+#   - No secrets, credentials or paid APIs are used anywhere in this repo.
+#   - The workflow only commits to the branch it runs on (default branch).
+#   - If the run fails, nothing is committed and the previous day's batch
+#     stays live.
+
+name: Daily Shopee Videos
+
+on:
+  schedule:
+    - cron: "0 1 * * *" # 01:00 UTC = 08:00 WIB
+  workflow_dispatch: # allow manual re-run from the Actions tab
+
+permissions:
+  contents: write
+
+jobs:
+  build-videos:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Ensure ffmpeg is available
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -1
+          python3 --version
+
+      - name: Generate today's videos
+        run: python3 scripts/generate_videos.py
+
+      - name: Build download page
+        run: python3 scripts/build_page.py
+
+      - name: Delete older batches (keep only today)
+        run: |
+          TODAY=$(date +%F)
+          echo "Keeping batch: $TODAY"
+          for d in output/videos/*/; do
+            name=$(basename "$d")
+            if [ "$name" != "$TODAY" ]; then
+              echo "Removing old batch: $name"
+              rm -rf "$d"
+            fi
+          done
+          ls -la output/videos/
+
+      - name: Commit today's batch
+        run: |
+          git config user.name "shopee-video-bot"
+          git config user.email "shopee-video-bot@users.noreply.github.com"
+          git add output/
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Daily Shopee videos $(date +%F)"
+            git push
+          fi
